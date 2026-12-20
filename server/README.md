@@ -10,8 +10,6 @@ Set `PIGGYLOG_USERNAME` and `PIGGYLOG_PASSWORD` on the server before starting it
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-export PIGGYLOG_USERNAME=your_username
-export PIGGYLOG_PASSWORD='your_password'
 uvicorn main:app --host 0.0.0.0 --port 5123
 ```
 

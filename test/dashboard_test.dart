@@ -1,145 +1,69 @@
-import 'package:flutter/widgets.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:piggy_log/auth.dart';
 import 'package:piggy_log/main.dart';
+import 'package:piggy_log/piggy_repository.dart';
 
-class _DashboardRepository implements AuthRepository {
-  final List<Map<String, dynamic>> entries = [];
-  final List<Map<String, Object?>> savedEntries = [];
-  final List<Map<String, Object?>> conversions = [];
-  int refreshCount = 0;
-
-  @override
-  Future<void> checkConnection(String serverUrl) async {}
-
+class _FakePiggyRepository implements PiggyRepository {
   @override
   Future<Map<String, dynamic>> createConversion(
-    SavedSession session,
     Map<String, Object?> conversion,
-  ) async {
-    conversions.add(conversion);
-    return {};
-  }
+  ) async => {};
 
   @override
-  Future<Map<String, dynamic>> createEntry(
-    SavedSession session,
-    Map<String, Object?> entry,
-  ) async {
-    savedEntries.add(entry);
-    final created = <String, dynamic>{
-      ...entry,
-      'id': savedEntries.length,
-      'costBasisIdr': entry['amount'],
-      'kind': 'saving',
-    };
-    entries.add(created);
-    return created;
-  }
+  Future<Map<String, dynamic>> createEntry(Map<String, Object?> entry) async =>
+      {...entry, 'id': 1, 'costBasisIdr': 100000.0, 'kind': 'saving'};
 
   @override
-  Future<void> deleteEntry(SavedSession session, int id) async {}
+  Future<void> deleteEntry(int id) async {}
 
   @override
-  Future<List<Map<String, dynamic>>> loadEntries(SavedSession session) async =>
-      List.of(entries);
+  Future<String> exportBackupJson() async => '{}';
 
   @override
-  Future<Map<String, dynamic>> loadPrices(SavedSession session) async => {
-    'prices': {
-      'gold': {'idrPerUnit': 2000000},
-      'usd': {'idrPerUnit': 16000},
-      'sar': {'idrPerUnit': 4000},
-    },
+  Future<List<Map<String, dynamic>>> loadEntries() async => [];
+
+  @override
+  Future<Map<String, dynamic>> loadPrices() async => {
+    'idr': {'idrPerUnit': 1.0, 'source': 'fixed'},
+    'usd': {'idrPerUnit': 16000.0, 'source': 'exchange-api'},
   };
 
   @override
-  Future<Map<String, dynamic>?> loadPricesCache(String serverUrl) async => null;
-
-  @override
-  Future<SavedSession?> loadSession() async => const SavedSession(
-    serverUrl: 'https://piggylog.test',
-    token: 'test-token',
-  );
-
-  @override
-  Future<Map<String, dynamic>> loadSummary(SavedSession session) async => {
-    'totalIdr': 12000,
-    'profitIdr': 2000,
-    'profitPercent': 20,
+  Future<Map<String, dynamic>> loadSummary() async => {
+    'totalIdr': 0.0,
+    'profitIdr': 0.0,
+    'profitPercent': 0.0,
   };
 
   @override
-  Future<Map<String, dynamic>?> loadSummaryCache(String serverUrl) async =>
-      null;
+  Future<Map<String, dynamic>> refreshPrices() => loadPrices();
 
   @override
-  Future<String?> loadEntriesCache(String serverUrl) async => null;
-
-  @override
-  Future<void> logout(SavedSession session) async {}
-
-  @override
-  Future<SavedSession> login(
-    String serverUrl,
-    String username,
-    String password,
-  ) async => const SavedSession(
-    serverUrl: 'https://piggylog.test',
-    token: 'test-token',
-  );
-
-  @override
-  Future<Map<String, dynamic>> refreshPrices(SavedSession session) async {
-    refreshCount += 1;
-    return loadPrices(session);
-  }
-
-  @override
-  Future<void> saveEntriesCache(String serverUrl, String json) async {}
-
-  @override
-  Future<void> savePricesCache(
-    String serverUrl,
-    Map<String, dynamic> prices,
-  ) async {}
-
-  @override
-  Future<void> saveSummaryCache(
-    String serverUrl,
-    Map<String, dynamic> summary,
-  ) async {}
+  Future<void> restoreBackupJson(String jsonString) async {}
 }
 
 void main() {
-  testWidgets('shows server profit and prices and refreshes prices', (
+  testWidgets('App launches directly to dashboard without login', (
     tester,
   ) async {
-    final repository = _DashboardRepository();
-    await tester.pumpWidget(PiggyLogApp(authRepository: repository));
+    await tester.pumpWidget(PiggyLogApp(repository: _FakePiggyRepository()));
     await tester.pumpAndSettle();
 
-    expect(find.text('+Rp 2.000 profit · +20.00% overall'), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('prices-tab')));
-    await tester.pumpAndSettle();
-    expect(find.text('Rp 2.000.000'), findsOneWidget);
-    expect(find.text('Rp 16.000'), findsOneWidget);
-    expect(find.text('Rp 4.000'), findsOneWidget);
-
-    await tester.tap(find.byKey(const ValueKey('refresh-prices-button')));
-    await tester.pumpAndSettle();
-    expect(repository.refreshCount, 1);
+    expect(find.text('PiggyLog'), findsWidgets);
+    expect(find.byType(SavingsPage), findsOneWidget);
   });
 
-  testWidgets('gold input remains locked', (tester) async {
-    final repository = _DashboardRepository();
-    await tester.pumpWidget(PiggyLogApp(authRepository: repository));
+  testWidgets('Settings page shows backup and restore options without logout', (
+    tester,
+  ) async {
+    await tester.pumpWidget(PiggyLogApp(repository: _FakePiggyRepository()));
     await tester.pumpAndSettle();
 
-    await tester.tap(find.byKey(const ValueKey('add-tab')));
+    await tester.tap(find.byIcon(Icons.settings_outlined));
     await tester.pumpAndSettle();
-    expect(find.text('Gold · locked'), findsOneWidget);
-    expect(find.text('Gold savings coming soon'), findsNothing);
-    expect(repository.savedEntries, isEmpty);
+
+    expect(find.byKey(const ValueKey('export-backup-tile')), findsOneWidget);
+    expect(find.byKey(const ValueKey('restore-backup-tile')), findsOneWidget);
+    expect(find.byKey(const ValueKey('logout-button')), findsNothing);
   });
 }

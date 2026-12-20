@@ -1,20 +1,19 @@
 // ignore_for_file: deprecated_member_use
 
-import 'dart:convert';
 import 'dart:ui';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-import 'auth.dart';
+import 'backup_service.dart';
+import 'piggy_repository.dart';
 
 void main() => runApp(const PiggyLogApp());
 
 class PiggyLogApp extends StatefulWidget {
-  const PiggyLogApp({this.authRepository, super.key});
+  const PiggyLogApp({this.repository, super.key});
 
-  final AuthRepository? authRepository;
+  final PiggyRepository? repository;
 
   @override
   State<PiggyLogApp> createState() => _PiggyLogAppState();
@@ -25,42 +24,11 @@ class _PiggyLogAppState extends State<PiggyLogApp> {
 
   ThemeMode _themeMode = ThemeMode.light;
   String? _themePreferenceError;
-  String? _recommendedServerUrl;
-  String? _serverUrlConfigError;
 
   @override
   void initState() {
     super.initState();
     _restoreThemeMode();
-    _loadRecommendedServerUrl();
-  }
-
-  Future<void> _loadRecommendedServerUrl() async {
-    try {
-      final contents = await rootBundle.loadString('.env');
-      final serverLine = contents
-          .split('\n')
-          .map((line) => line.trim())
-          .firstWhere(
-            (line) => line.startsWith('PIGGYLOG_SERVER_URL='),
-            orElse: () => '',
-          );
-      final serverUrl = serverLine.isEmpty
-          ? ''
-          : serverLine.substring(serverLine.indexOf('=') + 1).trim();
-      final uri = Uri.tryParse(serverUrl);
-      if (uri == null ||
-          uri.scheme != 'https' ||
-          !uri.hasAuthority ||
-          uri.host.isEmpty) {
-        throw const FormatException(
-          'PIGGYLOG_SERVER_URL must be a valid HTTPS URL in .env.',
-        );
-      }
-      if (mounted) setState(() => _recommendedServerUrl = serverUrl);
-    } catch (error) {
-      if (mounted) setState(() => _serverUrlConfigError = error.toString());
-    }
   }
 
   Future<void> _restoreThemeMode() async {
@@ -129,433 +97,13 @@ class _PiggyLogAppState extends State<PiggyLogApp> {
       hoverColor: Colors.transparent,
     ),
     themeMode: _themeMode,
-    home: _SessionGate(
-      repository: widget.authRepository ?? ServerAuthRepository(),
+    home: SavingsPage(
+      repository: widget.repository ?? LocalPiggyRepository(),
       darkThemeEnabled: _themeMode == ThemeMode.dark,
       themePreferenceError: _themePreferenceError,
       onDarkThemeChanged: _setDarkTheme,
-      recommendedServerUrl: _recommendedServerUrl,
-      serverUrlConfigError: _serverUrlConfigError,
     ),
   );
-}
-
-class _SessionGate extends StatefulWidget {
-  const _SessionGate({
-    required this.repository,
-    required this.darkThemeEnabled,
-    required this.themePreferenceError,
-    required this.onDarkThemeChanged,
-    required this.recommendedServerUrl,
-    required this.serverUrlConfigError,
-  });
-  final AuthRepository repository;
-  final bool darkThemeEnabled;
-  final String? themePreferenceError;
-  final Future<void> Function(bool enabled) onDarkThemeChanged;
-  final String? recommendedServerUrl;
-  final String? serverUrlConfigError;
-
-  @override
-  State<_SessionGate> createState() => _SessionGateState();
-}
-
-class _SessionGateState extends State<_SessionGate> {
-  SavedSession? _session;
-  bool _loading = true;
-
-  @override
-  void initState() {
-    super.initState();
-    _restoreSession();
-  }
-
-  Future<void> _restoreSession() async {
-    final session = await widget.repository.loadSession();
-    if (!mounted) return;
-    setState(() {
-      _session = session;
-      _loading = false;
-    });
-  }
-
-  void _onLogin(SavedSession session) => setState(() => _session = session);
-
-  Future<void> _logout() async {
-    final session = _session;
-    if (session == null) return;
-    try {
-      await widget.repository.logout(session);
-    } catch (error) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Session lokal dihapus. Server: $error')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _session = null);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    if (_loading) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
-    }
-    final session = _session;
-    if (session == null) {
-      return LoginPage(
-        repository: widget.repository,
-        onLogin: _onLogin,
-        recommendedServerUrl: widget.recommendedServerUrl,
-        serverUrlConfigError: widget.serverUrlConfigError,
-      );
-    }
-    return SavingsPage(
-      session: session,
-      repository: widget.repository,
-      onLogout: _logout,
-      darkThemeEnabled: widget.darkThemeEnabled,
-      themePreferenceError: widget.themePreferenceError,
-      onDarkThemeChanged: widget.onDarkThemeChanged,
-    );
-  }
-}
-
-class LoginPage extends StatefulWidget {
-  const LoginPage({
-    required this.repository,
-    required this.onLogin,
-    required this.recommendedServerUrl,
-    required this.serverUrlConfigError,
-    super.key,
-  });
-
-  final AuthRepository repository;
-  final ValueChanged<SavedSession> onLogin;
-  final String? recommendedServerUrl;
-  final String? serverUrlConfigError;
-
-  @override
-  State<LoginPage> createState() => _LoginPageState();
-}
-
-class _LoginPageState extends State<LoginPage> {
-  final _serverController = TextEditingController();
-  final _usernameController = TextEditingController();
-  final _passwordController = TextEditingController();
-  bool _connected = false;
-  bool _busy = false;
-  bool _registering = false;
-  bool _obscurePassword = true;
-  String? _error;
-
-  @override
-  void dispose() {
-    _serverController.dispose();
-    _usernameController.dispose();
-    _passwordController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _checkConnection() async {
-    setState(() {
-      _busy = true;
-      _connected = false;
-      _error = null;
-    });
-    try {
-      await widget.repository.checkConnection(_serverController.text);
-      if (mounted) setState(() => _connected = true);
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _error = error is ApiException ? error.message : 'Tidak dapat menghubungi server. Periksa URL dan koneksi jaringan.';
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _connectToRecommendedServer() async {
-    final serverUrl = widget.recommendedServerUrl;
-    if (serverUrl == null) return;
-    _serverController.text = serverUrl;
-    await _checkConnection();
-  }
-
-  Future<void> _login() async {
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final session = await widget.repository.login(
-        _serverController.text,
-        _usernameController.text.trim(),
-        _passwordController.text,
-      );
-      if (mounted) widget.onLogin(session);
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _error = error is ApiException
-              ? error.message
-              : 'Login gagal. Periksa koneksi server dan kredensial.';
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _register() async {
-    final repository = widget.repository;
-    if (repository is! AccountRegistrationRepository) {
-      setState(
-        () => _error = 'Pendaftaran tidak didukung oleh repository ini.',
-      );
-      return;
-    }
-    if (_passwordController.text.length < 8) {
-      setState(() => _error = 'Password harus memiliki minimal 8 karakter.');
-      return;
-    }
-    setState(() {
-      _busy = true;
-      _error = null;
-    });
-    try {
-      final session = await (repository as AccountRegistrationRepository)
-          .register(
-            _serverController.text,
-            _usernameController.text.trim(),
-            _passwordController.text,
-          );
-      if (mounted) widget.onLogin(session);
-    } catch (error) {
-      if (mounted) {
-        setState(() {
-          _error = error is ApiException
-              ? error.message
-              : 'Pendaftaran gagal. Periksa server dan data akun.';
-        });
-      }
-    } finally {
-      if (mounted) setState(() => _busy = false);
-    }
-  }
-
-  Future<void> _submitCredentials() => _registering ? _register() : _login();
-
-  @override
-  Widget build(BuildContext context) {
-    final outline = OutlineInputBorder(
-      borderRadius: BorderRadius.circular(18),
-      borderSide: BorderSide(
-        color: Theme.of(context).colorScheme.outlineVariant,
-      ),
-    );
-    final decoration = InputDecoration(
-      filled: true,
-      fillColor: Theme.of(context).colorScheme.surfaceContainerHighest,
-      border: outline,
-      enabledBorder: outline,
-      focusedBorder: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(18),
-        borderSide: BorderSide(
-          color: Theme.of(context).colorScheme.primary,
-          width: 1.6,
-        ),
-      ),
-    );
-    return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.surface,
-      body: SafeArea(
-        child: Center(
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.all(24),
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 440),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const Icon(Icons.savings_outlined, size: 52),
-                  const SizedBox(height: 12),
-                  Text(
-                    'PiggyLog',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.headlineMedium
-                        ?.copyWith(fontWeight: FontWeight.w700),
-                  ),
-                  const SizedBox(height: 8),
-                  const Text(
-                    'Hubungkan ke server untuk melanjutkan',
-                    textAlign: TextAlign.center,
-                  ),
-                  const SizedBox(height: 28),
-                  TextField(
-                    key: const ValueKey('server-url-field'),
-                    controller: _serverController,
-                    keyboardType: TextInputType.url,
-                    autocorrect: false,
-                    readOnly: _connected,
-                    decoration: decoration.copyWith(
-                      labelText: 'Server URL',
-                      hintText: 'https://piggylog.example.com',
-                      prefixIcon: const Icon(Icons.dns_outlined),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  if (!_connected) ...[
-                    OutlinedButton.icon(
-                      key: const ValueKey('recommended-server-button'),
-                      onPressed: _busy || widget.recommendedServerUrl == null
-                          ? null
-                          : _connectToRecommendedServer,
-                      icon: const Icon(Icons.cloud_outlined),
-                      label: const Text("Connect to dursamiii's server"),
-                      style: OutlinedButton.styleFrom(
-                        minimumSize: const Size.fromHeight(48),
-                        shape: const StadiumBorder(),
-                      ),
-                    ),
-                    if (widget.serverUrlConfigError != null)
-                      Padding(
-                        padding: const EdgeInsets.only(top: 6),
-                        child: Text(
-                          'Server URL config (.env): ${widget.serverUrlConfigError}',
-                          style: TextStyle(
-                            color: Theme.of(context).colorScheme.error,
-                          ),
-                        ),
-                      ),
-                    const SizedBox(height: 8),
-                  ],
-                  FilledButton.icon(
-                    key: const ValueKey('check-server-button'),
-                    onPressed: _busy ? null : _checkConnection,
-                    icon: _busy && !_connected
-                        ? const SizedBox(
-                            width: 18,
-                            height: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.wifi_find),
-                    label: const Text('Check connection'),
-                    style: FilledButton.styleFrom(
-                      minimumSize: const Size.fromHeight(50),
-                      shape: const StadiumBorder(),
-                    ),
-                  ),
-                  if (_connected) ...[
-                    const SizedBox(height: 16),
-                    Row(
-                      children: [
-                        Icon(
-                          Icons.check_circle,
-                          color: Theme.of(context).colorScheme.primary,
-                        ),
-                        SizedBox(width: 8),
-                        Text('Server terhubung'),
-                      ],
-                    ),
-                    TextButton.icon(
-                      key: const ValueKey('edit-server-button'),
-                      onPressed: () => setState(() => _connected = false),
-                      icon: const Icon(Icons.edit_outlined),
-                      label: const Text('Change server URL'),
-                    ),
-                    const SizedBox(height: 16),
-                    TextField(
-                      key: const ValueKey('username-field'),
-                      controller: _usernameController,
-                      textInputAction: TextInputAction.next,
-                      autocorrect: false,
-                      decoration: decoration.copyWith(
-                        labelText: 'Username',
-                        prefixIcon: const Icon(Icons.person_outline),
-                      ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      key: const ValueKey('password-field'),
-                      controller: _passwordController,
-                      obscureText: _obscurePassword,
-                      onSubmitted: (_) => _busy ? null : _submitCredentials(),
-                      decoration: decoration.copyWith(
-                        labelText: 'Password',
-                        prefixIcon: const Icon(Icons.lock_outline),
-                        suffixIcon: IconButton(
-                          onPressed: () => setState(
-                            () => _obscurePassword = !_obscurePassword,
-                          ),
-                          icon: Icon(
-                            _obscurePassword
-                                ? Icons.visibility_outlined
-                                : Icons.visibility_off_outlined,
-                          ),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 16),
-                    FilledButton(
-                      key: ValueKey(
-                        _registering ? 'register-button' : 'login-button',
-                      ),
-                      onPressed: _busy ? null : _submitCredentials,
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(50),
-                        shape: const StadiumBorder(),
-                      ),
-                      child: _busy
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : Text(_registering ? 'Create account' : 'Log in'),
-                    ),
-                    TextButton(
-                      key: const ValueKey('account-mode-toggle'),
-                      onPressed: _busy
-                          ? null
-                          : () => setState(() {
-                              _registering = !_registering;
-                              _error = null;
-                            }),
-                      child: Text(
-                        _registering
-                            ? 'Already have an account? Log in'
-                            : "Don't have an account? Register",
-                      ),
-                    ),
-                    if (_registering)
-                      Text(
-                        'Username: 3-32 letters, numbers, dots, dashes, or underscores. Password: at least 8 characters.',
-                        style: Theme.of(context).textTheme.bodySmall,
-                        textAlign: TextAlign.center,
-                      ),
-                  ],
-                  if (_error != null) ...[
-                    const SizedBox(height: 12),
-                    Text(
-                      _error!,
-                      key: const ValueKey('login-error'),
-                      style: TextStyle(
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 enum AssetType { idr, sar, usd, gold }
@@ -630,18 +178,14 @@ class SavingEntry {
 
 class SavingsPage extends StatefulWidget {
   const SavingsPage({
-    required this.session,
     required this.repository,
-    required this.onLogout,
     required this.darkThemeEnabled,
     required this.themePreferenceError,
     required this.onDarkThemeChanged,
     super.key,
   });
 
-  final SavedSession session;
-  final AuthRepository repository;
-  final Future<void> Function() onLogout;
+  final PiggyRepository repository;
   final bool darkThemeEnabled;
   final String? themePreferenceError;
   final Future<void> Function(bool enabled) onDarkThemeChanged;
@@ -668,60 +212,11 @@ class _SavingsPageState extends State<SavingsPage> {
   }
 
   Future<void> _initializeDashboard() async {
-    await _restoreCache();
-    if (!mounted) return;
-    await Future.wait([_syncEntries(), _syncPrices()]);
+    await Future.wait([_syncEntries(), _syncPrices(refreshLive: false)]);
     await _syncSummary();
-  }
-
-  Future<void> _restoreCache() async {
-    try {
-      final cached = await widget.repository.loadEntriesCache(
-        widget.session.serverUrl,
-      );
-      if (cached != null) {
-        final decoded = jsonDecode(cached) as List<dynamic>;
-        final entries =
-            decoded
-                .map(
-                  (item) => SavingEntry.fromJson(item as Map<String, dynamic>),
-                )
-                .toList()
-              ..sort((a, b) => b.date.compareTo(a.date));
-        if (mounted)
-          setState(() {
-            _entries
-              ..clear()
-              ..addAll(entries);
-          });
-      }
-    } on FormatException catch (error) {
-      _setSyncError('Invalid cached savings data: $error');
-    } on TypeError catch (error) {
-      _setSyncError('Invalid cached savings data: $error');
-    } on ArgumentError catch (error) {
-      _setSyncError('Invalid cached savings data: $error');
-    } catch (error) {
-      _setSyncError('Could not read saved savings: $error');
-    }
-
-    try {
-      final summary = await widget.repository.loadSummaryCache(
-        widget.session.serverUrl,
-      );
-      if (summary != null) _applySummary(summary);
-    } catch (error) {
-      _setSyncError('Could not read saved summary: $error');
-    }
-
-    try {
-      final prices = await widget.repository.loadPricesCache(
-        widget.session.serverUrl,
-      );
-      if (prices != null) _applyPrices(prices);
-    } catch (_) {
-      // Ignore an unreadable price cache; retry live fetch silently.
-    }
+    if (!mounted) return;
+    await _syncPrices(refreshLive: true);
+    await _syncSummary();
   }
 
   void _applySummary(Map<String, dynamic> summary) {
@@ -733,11 +228,7 @@ class _SavingsPageState extends State<SavingsPage> {
     });
   }
 
-  void _applyPrices(Map<String, dynamic> payload) {
-    final prices = payload['prices'];
-    if (prices is! Map<String, dynamic>) {
-      throw const ApiException('Respons harga server tidak valid.');
-    }
+  void _applyPrices(Map<String, dynamic> prices) {
     if (mounted) setState(() => _prices = prices);
   }
 
@@ -754,34 +245,9 @@ class _SavingsPageState extends State<SavingsPage> {
 
   Future<void> _syncEntries() async {
     try {
-      final remoteEntries = (await widget.repository.loadEntries(
-        widget.session,
-      )).map(SavingEntry.fromJson).toList();
-      final unsynced = <SavingEntry>[];
-      final cachedUnsynced = _entries
-          .where((entry) => entry.id == null)
-          .toList();
-      final unmatchedRemoteEntries = List<SavingEntry>.of(remoteEntries);
-      for (final entry in cachedUnsynced) {
-        final match = unmatchedRemoteEntries.indexWhere(
-          (remote) => _sameEntry(remote, entry),
-        );
-        if (match >= 0) {
-          unmatchedRemoteEntries.removeAt(match);
-          continue;
-        }
-        try {
-          final created = await widget.repository.createEntry(
-            widget.session,
-            entry.toApiJson(),
-          );
-          remoteEntries.add(SavingEntry.fromJson(created));
-        } catch (error) {
-          unsynced.add(entry);
-          _setSyncError('Some saved entries are not synced: $error');
-        }
-      }
-      final entries = [...remoteEntries, ...unsynced]
+      final entries = (await widget.repository.loadEntries())
+          .map(SavingEntry.fromJson)
+          .toList()
         ..sort((a, b) => b.date.compareTo(a.date));
       if (!mounted) return;
       setState(() {
@@ -789,87 +255,43 @@ class _SavingsPageState extends State<SavingsPage> {
           ..clear()
           ..addAll(entries);
       });
-      await _saveEntriesCache();
     } catch (error) {
-      _setSyncError('Could not sync savings from server: $error');
+      _setSyncError('Could not load local savings: $error');
     }
   }
 
-  bool _sameEntry(SavingEntry a, SavingEntry b) =>
-      a.asset == b.asset &&
-      a.source.trim() == b.source.trim() &&
-      (a.amount - b.amount).abs() < 1e-9 &&
-      a.date.year == b.date.year &&
-      a.date.month == b.date.month &&
-      a.date.day == b.date.day;
-
-  Future<void> _syncPrices() async {
-    Map<String, dynamic> payload;
+  Future<void> _syncPrices({bool refreshLive = false}) async {
     try {
-      payload = await widget.repository.loadPrices(widget.session);
-      final prices = payload['prices'];
-      if (prices is! Map<String, dynamic> || prices.isEmpty) {
-        payload = await widget.repository.refreshPrices(widget.session);
-      }
+      final prices = refreshLive
+          ? await widget.repository.refreshPrices()
+          : await widget.repository.loadPrices();
+      _applyPrices(prices);
     } catch (_) {
-      try {
-        payload = await widget.repository.refreshPrices(widget.session);
-      } catch (_) {
-        return;
-      }
-    }
-
-    try {
-      _applyPrices(payload);
-      await widget.repository.savePricesCache(
-        widget.session.serverUrl,
-        payload,
-      );
-    } catch (_) {
-      // Keep cached prices and avoid showing startup-only sync errors.
+      // Keep cached prices when offline or if live fetch fails on startup.
     }
   }
 
   Future<void> _syncSummary() async {
     try {
-      final summary = await widget.repository.loadSummary(widget.session);
+      final summary = await widget.repository.loadSummary();
       _applySummary(summary);
-      await widget.repository.saveSummaryCache(
-        widget.session.serverUrl,
-        summary,
-      );
     } catch (error) {
       _setSyncError('Could not load profit summary: $error');
     }
   }
 
-  Future<void> _saveEntriesCache() async {
-    try {
-      await widget.repository.saveEntriesCache(
-        widget.session.serverUrl,
-        jsonEncode(_entries.map((entry) => entry.toJson()).toList()),
-      );
-    } catch (error) {
-      _showError('Could not save local savings cache', error);
-    }
-  }
-
   Future<void> _insertEntry(SavingEntry entry) async {
     try {
-      final created = await widget.repository.createEntry(
-        widget.session,
-        entry.toApiJson(),
-      );
+      final created = await widget.repository.createEntry(entry.toApiJson());
       final saved = SavingEntry.fromJson(created);
       if (!mounted) return;
       setState(() {
         _entries.add(saved);
         _entries.sort((a, b) => b.date.compareTo(a.date));
       });
-      await _saveEntriesCache();
       await _syncSummary();
     } catch (error) {
-      _showError('Saving was not recorded on the server', error);
+      _showError('Saving was not recorded', error);
     }
   }
 
@@ -899,17 +321,10 @@ class _SavingsPageState extends State<SavingsPage> {
         );
         return;
       }
-      if (entry.id == null) {
-        _showError(
-          'This entry is not synced yet',
-          'Try again when the server is available.',
-        );
-        return;
-      }
+      if (entry.id == null) return;
       try {
-        await widget.repository.deleteEntry(widget.session, entry.id!);
+        await widget.repository.deleteEntry(entry.id!);
         if (mounted) setState(() => _entries.remove(entry));
-        await _saveEntriesCache();
         await _syncSummary();
       } catch (error) {
         _showError('Saving was not deleted', error);
@@ -917,20 +332,43 @@ class _SavingsPageState extends State<SavingsPage> {
     }
   }
 
+  Future<void> _exportBackup() async {
+    try {
+      final saved = await BackupService(widget.repository).exportBackup();
+      if (!mounted || !saved) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Cadangan berhasil disimpan.')),
+      );
+    } catch (error) {
+      _showError('Gagal menyimpan cadangan', error);
+    }
+  }
+
+  Future<void> _restoreBackup() async {
+    try {
+      final restored = await BackupService(widget.repository).restoreBackup();
+      if (!mounted || !restored) return;
+      await Future.wait([_syncEntries(), _syncPrices(refreshLive: false)]);
+      await _syncSummary();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Data berhasil dipulihkan dari cadangan.')),
+      );
+    } catch (error) {
+      _showError('Gagal memulihkan cadangan', error);
+    }
+  }
+
   Future<void> _refreshPrices() async {
     if (_refreshingPrices) return;
     setState(() => _refreshingPrices = true);
     try {
-      final payload = await widget.repository.refreshPrices(widget.session);
-      _applyPrices(payload);
-      await widget.repository.savePricesCache(
-        widget.session.serverUrl,
-        payload,
-      );
+      final prices = await widget.repository.refreshPrices();
+      _applyPrices(prices);
       await _syncSummary();
       if (mounted) setState(() => _syncError = null);
-    } catch (_) {
-      // Keep the last cached prices if a refresh fails.
+    } catch (error) {
+      _showError('Could not refresh prices', error);
     } finally {
       if (mounted) setState(() => _refreshingPrices = false);
     }
@@ -944,7 +382,7 @@ class _SavingsPageState extends State<SavingsPage> {
     );
     if (conversion == null) return;
     try {
-      await widget.repository.createConversion(widget.session, conversion);
+      await widget.repository.createConversion(conversion);
       await _syncEntries();
       await _syncSummary();
     } catch (error) {
@@ -1007,11 +445,11 @@ class _SavingsPageState extends State<SavingsPage> {
               onConvert: _convert,
             ),
             _SettingsPage(
-              serverUrl: widget.session.serverUrl,
-              onLogout: widget.onLogout,
               darkThemeEnabled: widget.darkThemeEnabled,
               themePreferenceError: widget.themePreferenceError,
               onDarkThemeChanged: widget.onDarkThemeChanged,
+              onExportBackup: _exportBackup,
+              onRestoreBackup: _restoreBackup,
             ),
           ],
         ),
@@ -1467,18 +905,18 @@ class _PriceTile extends StatelessWidget {
 
 class _SettingsPage extends StatelessWidget {
   const _SettingsPage({
-    required this.serverUrl,
-    required this.onLogout,
     required this.darkThemeEnabled,
     required this.themePreferenceError,
     required this.onDarkThemeChanged,
+    required this.onExportBackup,
+    required this.onRestoreBackup,
   });
 
-  final String serverUrl;
-  final Future<void> Function() onLogout;
   final bool darkThemeEnabled;
   final String? themePreferenceError;
   final Future<void> Function(bool enabled) onDarkThemeChanged;
+  final Future<void> Function() onExportBackup;
+  final Future<void> Function() onRestoreBackup;
 
   @override
   Widget build(BuildContext context) => _SimplePage(
@@ -1509,21 +947,28 @@ class _SettingsPage extends StatelessWidget {
           }
         },
       ),
+      const Divider(),
       ListTile(
-        title: const Text('Connected server'),
-        subtitle: Text(serverUrl),
-        leading: const Icon(Icons.dns_outlined),
+        key: const ValueKey('export-backup-tile'),
+        leading: const Icon(Icons.backup_outlined),
+        title: const Text('Backup data'),
+        subtitle: const Text(
+          'Save a JSON backup to device storage (survives uninstall)',
+        ),
+        onTap: onExportBackup,
       ),
-      const SizedBox(height: 12),
-      OutlinedButton.icon(
-        key: const ValueKey('logout-button'),
-        onPressed: () async {
-          final shouldLogout = await showDialog<bool>(
+      ListTile(
+        key: const ValueKey('restore-backup-tile'),
+        leading: const Icon(Icons.restore_outlined),
+        title: const Text('Restore data'),
+        subtitle: const Text('Restore savings & prices from a JSON backup'),
+        onTap: () async {
+          final confirmed = await showDialog<bool>(
             context: context,
             builder: (context) => AlertDialog(
-              title: const Text('Log out?'),
+              title: const Text('Restore backup?'),
               content: const Text(
-                'Your saved session will be removed from this device.',
+                'Current local data will be replaced with the selected backup file.',
               ),
               actions: [
                 TextButton(
@@ -1532,15 +977,13 @@ class _SettingsPage extends StatelessWidget {
                 ),
                 FilledButton(
                   onPressed: () => Navigator.pop(context, true),
-                  child: const Text('Log out'),
+                  child: const Text('Restore'),
                 ),
               ],
             ),
           );
-          if (shouldLogout == true) await onLogout();
+          if (confirmed == true) await onRestoreBackup();
         },
-        icon: const Icon(Icons.logout),
-        label: const Text('Log out'),
       ),
     ],
   );

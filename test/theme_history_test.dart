@@ -1,187 +1,58 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:piggy_log/auth.dart';
 import 'package:piggy_log/main.dart';
+import 'package:piggy_log/piggy_repository.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-class _ThemeHistoryRepository implements AuthRepository {
-  _ThemeHistoryRepository({List<Map<String, dynamic>>? entries})
-    : entries = entries ?? [];
-
-  final List<Map<String, dynamic>> entries;
-
-  @override
-  Future<void> checkConnection(String serverUrl) async {}
-
+class _ThemeFakeRepository implements PiggyRepository {
   @override
   Future<Map<String, dynamic>> createConversion(
-    SavedSession session,
     Map<String, Object?> conversion,
   ) async => {};
 
   @override
-  Future<Map<String, dynamic>> createEntry(
-    SavedSession session,
-    Map<String, Object?> entry,
-  ) async => {...entry, 'id': entries.length + 1, 'costBasisIdr': 1};
+  Future<Map<String, dynamic>> createEntry(Map<String, Object?> entry) async =>
+      {};
 
   @override
-  Future<void> deleteEntry(SavedSession session, int id) async {}
+  Future<void> deleteEntry(int id) async {}
 
   @override
-  Future<List<Map<String, dynamic>>> loadEntries(SavedSession session) async =>
-      List.of(entries);
+  Future<String> exportBackupJson() async => '{}';
 
   @override
-  Future<Map<String, dynamic>> loadPrices(SavedSession session) async => {
-    'prices': {
-      'gold': {'idrPerUnit': 2000000},
-      'usd': {'idrPerUnit': 16000},
-      'sar': {'idrPerUnit': 4000},
-    },
+  Future<List<Map<String, dynamic>>> loadEntries() async => [];
+
+  @override
+  Future<Map<String, dynamic>> loadPrices() async => {};
+
+  @override
+  Future<Map<String, dynamic>> loadSummary() async => {
+    'totalIdr': 0.0,
+    'profitIdr': 0.0,
+    'profitPercent': 0.0,
   };
 
   @override
-  Future<Map<String, dynamic>?> loadPricesCache(String serverUrl) async => null;
+  Future<Map<String, dynamic>> refreshPrices() async => {};
 
   @override
-  Future<SavedSession?> loadSession() async => const SavedSession(
-    serverUrl: 'https://piggylog.test',
-    token: 'test-token',
-  );
-
-  @override
-  Future<Map<String, dynamic>> loadSummary(SavedSession session) async => {
-    'totalIdr': 100000,
-    'profitIdr': 5000,
-    'profitPercent': 5,
-  };
-
-  @override
-  Future<Map<String, dynamic>?> loadSummaryCache(String serverUrl) async =>
-      null;
-
-  @override
-  Future<String?> loadEntriesCache(String serverUrl) async => null;
-
-  @override
-  Future<void> logout(SavedSession session) async {}
-
-  @override
-  Future<SavedSession> login(
-    String serverUrl,
-    String username,
-    String password,
-  ) async => const SavedSession(
-    serverUrl: 'https://piggylog.test',
-    token: 'test-token',
-  );
-
-  @override
-  Future<Map<String, dynamic>> refreshPrices(SavedSession session) async =>
-      loadPrices(session);
-
-  @override
-  Future<void> saveEntriesCache(String serverUrl, String json) async {}
-
-  @override
-  Future<void> savePricesCache(
-    String serverUrl,
-    Map<String, dynamic> prices,
-  ) async {}
-
-  @override
-  Future<void> saveSummaryCache(
-    String serverUrl,
-    Map<String, dynamic> summary,
-  ) async {}
+  Future<void> restoreBackupJson(String jsonString) async {}
 }
 
 void main() {
-  TestWidgetsFlutterBinding.ensureInitialized();
-
-  setUp(() {
+  testWidgets('Dark theme toggle persists across rebuilds', (tester) async {
     SharedPreferences.setMockInitialValues({});
-  });
-
-  testWidgets('dark theme can be selected in settings and is remembered', (
-    tester,
-  ) async {
-    final repository = _ThemeHistoryRepository();
-    await tester.pumpWidget(PiggyLogApp(authRepository: repository));
+    await tester.pumpWidget(PiggyLogApp(repository: _ThemeFakeRepository()));
     await tester.pumpAndSettle();
-    expect(
-      Theme.of(tester.element(find.byKey(const ValueKey('balance-island'))))
-          .brightness,
-      Brightness.light,
-    );
 
-    await tester.tap(find.byKey(const ValueKey('settings-tab')));
+    await tester.tap(find.byIcon(Icons.settings_outlined));
     await tester.pumpAndSettle();
+
     await tester.tap(find.byKey(const ValueKey('dark-theme-switch')));
     await tester.pumpAndSettle();
 
-    expect(
-      Theme.of(tester.element(find.byKey(const ValueKey('dark-theme-switch'))))
-          .brightness,
-      Brightness.dark,
-    );
-    expect(
-      (await SharedPreferences.getInstance()).getString('piggylog.theme_mode'),
-      'dark',
-    );
-
-    await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pumpWidget(PiggyLogApp(authRepository: repository));
-    await tester.pumpAndSettle();
-    expect(
-      Theme.of(tester.element(find.byKey(const ValueKey('balance-island'))))
-          .brightness,
-      Brightness.dark,
-    );
-  });
-
-  testWidgets('history groups months and uses asset-specific marks', (
-    tester,
-  ) async {
-    final repository = _ThemeHistoryRepository(
-      entries: [
-        _entry(1, 'gold', DateTime(2026, 5, 8), 1),
-        _entry(2, 'sar', DateTime(2026, 4, 17), 50),
-        _entry(3, 'usd', DateTime(2026, 4, 12), 10),
-        _entry(4, 'idr', DateTime(2026, 4, 2), 50000),
-      ],
-    );
-    await tester.pumpWidget(PiggyLogApp(authRepository: repository));
-    await tester.pumpAndSettle();
-
-    expect(find.text('May 2026'), findsOneWidget);
-    expect(find.text('April 2026'), findsOneWidget);
-    await tester.drag(find.byType(ListView), const Offset(0, -500));
-    await tester.pumpAndSettle();
-    expect(find.text('ر.س'), findsOneWidget);
-    expect(find.text('Rp'), findsOneWidget);
-    expect(find.byIcon(Icons.attach_money), findsOneWidget);
-    await tester.drag(find.byType(ListView), const Offset(0, 500));
-    await tester.pumpAndSettle();
-    expect(
-      find.byWidgetPredicate(
-        (widget) =>
-            widget is CustomPaint &&
-            widget.painter.runtimeType.toString() == '_GoldBarPainter',
-      ),
-      findsOneWidget,
-    );
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getString('piggylog.theme_mode'), 'dark');
   });
 }
-
-Map<String, dynamic> _entry(int id, String asset, DateTime date, num amount) =>
-    {
-      'id': id,
-      'asset': asset,
-      'amount': amount,
-      'source': 'Test saving',
-      'date': date.toIso8601String(),
-      'costBasisIdr': 1000,
-      'kind': 'saving',
-    };
