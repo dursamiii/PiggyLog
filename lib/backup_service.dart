@@ -36,25 +36,21 @@ class BackupService {
   /// all data into the local database.
   /// Returns `true` if restored, `false` if the user cancelled.
   Future<bool> restoreBackup() async {
-    final result = await FilePicker.pickFiles(
+    final files = await FilePicker.pickFiles(
       dialogTitle: 'Pilih File Cadangan PiggyLog',
       type: FileType.custom,
       allowedExtensions: ['json'],
-      withData: true,
     );
-    if (result == null || result.files.isEmpty) {
+    if (files.isEmpty) {
       return false;
     }
 
-    final file = result.files.first;
-    String jsonString;
-    if (file.bytes != null) {
-      jsonString = utf8.decode(file.bytes!);
-    } else if (file.path != null) {
-      jsonString = await File(file.path!).readAsString();
-    } else {
+    final file = files.first;
+    final path = file.path;
+    if (path == null) {
       throw const ApiException('Tidak dapat membaca file cadangan.');
     }
+    final jsonString = await File(path).readAsString();
 
     await _repository.restoreBackupJson(jsonString);
     return true;

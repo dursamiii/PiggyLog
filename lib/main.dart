@@ -6,7 +6,9 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'backup_service.dart';
+import 'glass_theme.dart';
 import 'piggy_repository.dart';
+import 'widget_sync.dart';
 
 void main() => runApp(const PiggyLogApp());
 
@@ -74,28 +76,8 @@ class _PiggyLogAppState extends State<PiggyLogApp> {
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'PiggyLog',
-    theme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xff167c68),
-        brightness: Brightness.light,
-      ),
-      useMaterial3: true,
-      splashFactory: NoSplash.splashFactory,
-      splashColor: Colors.transparent,
-      highlightColor: Colors.transparent,
-      hoverColor: Colors.transparent,
-    ),
-    darkTheme: ThemeData(
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: const Color(0xff167c68),
-        brightness: Brightness.dark,
-      ),
-      useMaterial3: true,
-      splashFactory: NoSplash.splashFactory,
-      splashColor: Colors.transparent,
-      highlightColor: Colors.transparent,
-      hoverColor: Colors.transparent,
-    ),
+    theme: GlassTokens.lightTheme(),
+    darkTheme: GlassTokens.darkTheme(),
     themeMode: _themeMode,
     home: SavingsPage(
       repository: widget.repository ?? LocalPiggyRepository(),
@@ -196,11 +178,13 @@ class SavingsPage extends StatefulWidget {
 
 class _SavingsPageState extends State<SavingsPage> {
   final _pageController = PageController(initialPage: 1);
+  final _pageNotifier = ValueNotifier<int>(1);
   final List<SavingEntry> _entries = [];
-  int _page = 1;
   double _totalIdr = 0;
   double _profitIdr = 0;
   double _profitPercent = 0;
+  double? _targetIdr;
+  WidgetClockConfig _clockConfig = const WidgetClockConfig();
   Map<String, dynamic> _prices = {};
   String? _syncError;
   bool _refreshingPrices = false;
@@ -212,6 +196,8 @@ class _SavingsPageState extends State<SavingsPage> {
   }
 
   Future<void> _initializeDashboard() async {
+    _targetIdr = await WidgetSyncService.loadTargetIdr();
+    _clockConfig = await WidgetSyncService.loadClockConfig();
     await Future.wait([_syncEntries(), _syncPrices(refreshLive: false)]);
     await _syncSummary();
     if (!mounted) return;
@@ -221,11 +207,77 @@ class _SavingsPageState extends State<SavingsPage> {
 
   void _applySummary(Map<String, dynamic> summary) {
     if (!mounted) return;
+    final total = (summary['totalIdr'] as num?)?.toDouble() ?? 0;
     setState(() {
-      _totalIdr = (summary['totalIdr'] as num?)?.toDouble() ?? 0;
+      _totalIdr = total;
       _profitIdr = (summary['profitIdr'] as num?)?.toDouble() ?? 0;
       _profitPercent = (summary['profitPercent'] as num?)?.toDouble() ?? 0;
     });
+    WidgetSyncService.updateWidget(
+      currentIdr: total,
+      targetIdr: _targetIdr ?? 0.0,
+      clockConfig: _clockConfig,
+    );
+  }
+
+  Future<void> _updateClockConfig(WidgetClockConfig next) async {
+    await WidgetSyncService.saveClockConfig(next);
+    if (!mounted) return;
+    setState(() => _clockConfig = next);
+    await WidgetSyncService.updateWidget(clockConfig: next);
+  }
+
+  Future<void> _editTarget() async {
+    final controller = TextEditingController(
+      text: _targetIdr != null ? _targetIdr!.toStringAsFixed(0) : '',
+    );
+    final result = await showDialog<double?>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Financial Target (IDR)'),
+        content: TextField(
+          controller: controller,
+          keyboardType: TextInputType.number,
+          decoration: const InputDecoration(
+            labelText: 'Target amount (Rp)',
+            hintText: 'e.g. 10000000',
+            prefixText: 'Rp ',
+          ),
+        ),
+        actions: [
+          if (_targetIdr != null)
+            TextButton(
+              onPressed: () => Navigator.pop(context, -1.0),
+              child: const Text('Reset'),
+            ),
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              final raw = controller.text.replaceAll(RegExp(r'[^0-9.]'), '');
+              final parsed = double.tryParse(raw);
+              if (parsed == null || parsed <= 0) {
+                Navigator.pop(context, -1.0);
+              } else {
+                Navigator.pop(context, parsed);
+              }
+            },
+            child: const Text('Save'),
+          ),
+        ],
+      ),
+    );
+    if (result == null) return;
+    final newTarget = result < 0 ? null : result;
+    await WidgetSyncService.saveTargetIdr(newTarget);
+    if (!mounted) return;
+    setState(() => _targetIdr = newTarget);
+    await WidgetSyncService.updateWidget(
+      currentIdr: _totalIdr,
+      targetIdr: newTarget,
+    );
   }
 
   void _applyPrices(Map<String, dynamic> prices) {
@@ -397,12 +449,12 @@ class _SavingsPageState extends State<SavingsPage> {
       context: context,
       isScrollControlled: true,
       sheetAnimationStyle: const AnimationStyle(
-        duration: Duration(milliseconds: 320),
-        reverseDuration: Duration(milliseconds: 240),
+        duration: Duration(milliseconds: 270),
+        reverseDuration: Duration(milliseconds: 200),
         curve: Curves.easeOutCubic,
         reverseCurve: Curves.easeInCubic,
       ),
-      builder: (_) => const _AddSavingSheet(),
+      builder: (_) => const GlassModalSheet(child: _AddSavingSheet()),
     );
     if (entry != null) await _insertEntry(entry);
   }
@@ -410,7 +462,7 @@ class _SavingsPageState extends State<SavingsPage> {
   void _go(int page) {
     _pageController.animateToPage(
       page,
-      duration: const Duration(milliseconds: 360),
+      duration: const Duration(milliseconds: 290),
       curve: Curves.easeOutCubic,
     );
   }
@@ -418,47 +470,64 @@ class _SavingsPageState extends State<SavingsPage> {
   @override
   void dispose() {
     _pageController.dispose();
+    _pageNotifier.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: Theme.of(context).colorScheme.surface,
+  Widget build(BuildContext context) => GlassBackground(
+    child: Scaffold(
+      backgroundColor: Colors.transparent,
     body: Stack(
       children: [
         PageView(
           controller: _pageController,
-          onPageChanged: (page) => setState(() => _page = page),
+          onPageChanged: (page) => _pageNotifier.value = page,
           children: [
-            _PricesPage(
-              prices: _prices,
-              refreshing: _refreshingPrices,
-              onRefresh: _refreshPrices,
+            RepaintBoundary(
+              child: _PricesPage(
+                prices: _prices,
+                refreshing: _refreshingPrices,
+                onRefresh: _refreshPrices,
+              ),
             ),
-            _HomePage(
-              entries: _entries,
-              totalIdr: _totalIdr,
-              profitIdr: _profitIdr,
-              profitPercent: _profitPercent,
-              syncError: _syncError,
-              onDelete: _deleteEntry,
-              onConvert: _convert,
+            RepaintBoundary(
+              child: _HomePage(
+                entries: _entries,
+                totalIdr: _totalIdr,
+                profitIdr: _profitIdr,
+                profitPercent: _profitPercent,
+                targetIdr: _targetIdr,
+                syncError: _syncError,
+                onDelete: _deleteEntry,
+                onConvert: _convert,
+                onEditTarget: _editTarget,
+              ),
             ),
-            _SettingsPage(
-              darkThemeEnabled: widget.darkThemeEnabled,
-              themePreferenceError: widget.themePreferenceError,
-              onDarkThemeChanged: widget.onDarkThemeChanged,
-              onExportBackup: _exportBackup,
-              onRestoreBackup: _restoreBackup,
+            RepaintBoundary(
+              child: _SettingsPage(
+                darkThemeEnabled: widget.darkThemeEnabled,
+                themePreferenceError: widget.themePreferenceError,
+                onDarkThemeChanged: widget.onDarkThemeChanged,
+                onExportBackup: _exportBackup,
+                onRestoreBackup: _restoreBackup,
+                clockConfig: _clockConfig,
+                onClockConfigChanged: _updateClockConfig,
+              ),
             ),
           ],
         ),
         Align(
           alignment: Alignment.bottomCenter,
-          child: _BottomNav(page: _page, onTap: _go, onAdd: _addSaving),
+          child: ValueListenableBuilder<int>(
+            valueListenable: _pageNotifier,
+            builder: (_, page, _) =>
+                _BottomNav(page: page, onTap: _go, onAdd: _addSaving),
+          ),
         ),
       ],
     ),
+  ),
   );
 }
 
@@ -476,17 +545,21 @@ class _HomePage extends StatelessWidget {
     required this.totalIdr,
     required this.profitIdr,
     required this.profitPercent,
+    required this.targetIdr,
     required this.syncError,
     required this.onDelete,
     required this.onConvert,
+    required this.onEditTarget,
   });
   final List<SavingEntry> entries;
   final double totalIdr;
   final double profitIdr;
   final double profitPercent;
+  final double? targetIdr;
   final String? syncError;
   final ValueChanged<SavingEntry> onDelete;
   final VoidCallback onConvert;
+  final VoidCallback onEditTarget;
   @override
   Widget build(BuildContext context) => SafeArea(
     child: Column(
@@ -500,12 +573,20 @@ class _HomePage extends StatelessWidget {
           ),
         ),
         Padding(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 12),
           child: _BalanceIsland(
             entries: entries,
             totalIdr: totalIdr,
             profitIdr: profitIdr,
             profitPercent: profitPercent,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+          child: _TargetProgressCard(
+            currentIdr: totalIdr,
+            targetIdr: targetIdr,
+            onTap: onEditTarget,
           ),
         ),
         Padding(
@@ -538,6 +619,91 @@ class _HomePage extends StatelessWidget {
       ],
     ),
   );
+}
+
+class _TargetProgressCard extends StatelessWidget {
+  const _TargetProgressCard({
+    required this.currentIdr,
+    required this.targetIdr,
+    required this.onTap,
+  });
+
+  final double currentIdr;
+  final double? targetIdr;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final target = targetIdr;
+    final hasTarget = target != null && target > 0;
+    final percent = hasTarget ? (currentIdr / target) * 100.0 : 0.0;
+    final remaining = hasTarget ? (target - currentIdr).clamp(0.0, target) : 0.0;
+    final progressValue = hasTarget ? (percent / 100.0).clamp(0.0, 1.0) : 0.0;
+
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(GlassTokens.radiusMedium),
+      child: GlassSurface(
+        key: const ValueKey('target-progress-card'),
+        padding: const EdgeInsets.fromLTRB(18, 14, 18, 14),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'TARGET PROGRESS',
+                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                    letterSpacing: 1.1,
+                    color: Theme.of(context).colorScheme.onSurfaceVariant,
+                  ),
+                ),
+                Text(
+                  hasTarget ? '${percent.toStringAsFixed(1)}%' : 'Set target',
+                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                    color: Theme.of(context).colorScheme.primary,
+                  ),
+                ),
+              ],
+            ),
+            if (hasTarget) ...[
+              const SizedBox(height: 8),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: LinearProgressIndicator(
+                  value: progressValue,
+                  minHeight: 7,
+                  backgroundColor: Theme.of(
+                    context,
+                  ).colorScheme.onSurface.withValues(alpha: 0.1),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    'Rp ${_formatAmount(currentIdr)} / Rp ${_formatAmount(target)}',
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  Text(
+                    remaining <= 0
+                        ? 'Target reached!'
+                        : 'Rp ${_formatAmount(remaining)} left',
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
 }
 
 class _HistoryList extends StatelessWidget {
@@ -783,26 +949,14 @@ class _BalanceIsland extends StatelessWidget {
     }
     balances.removeWhere((_, amount) => amount.abs() < 1e-9);
 
-    return Container(
-      key: const ValueKey('balance-island'),
+    return SizedBox(
       width: double.infinity,
-      padding: const EdgeInsets.fromLTRB(24, 24, 24, 22),
-      decoration: BoxDecoration(
-        color: Theme.of(context).colorScheme.surfaceContainerHighest,
-        borderRadius: BorderRadius.circular(30),
-        border: Border.all(
-          color: Theme.of(context).colorScheme.outlineVariant,
-          width: 1.5,
-        ),
-        boxShadow: const [
-          BoxShadow(
-            color: Color(0x18000000),
-            blurRadius: 20,
-            offset: Offset(0, 8),
-          ),
-        ],
-      ),
-      child: Column(
+      child: GlassSurface(
+        key: const ValueKey('balance-island'),
+        borderRadius: 30,
+        blur: GlassTokens.blurHeavy,
+        padding: const EdgeInsets.fromLTRB(24, 24, 24, 22),
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
@@ -848,6 +1002,7 @@ class _BalanceIsland extends StatelessWidget {
           ],
         ],
       ),
+      ),
     );
   }
 }
@@ -892,7 +1047,9 @@ class _PriceTile extends StatelessWidget {
   const _PriceTile({required this.label, required this.value});
   final String label, value;
   @override
-  Widget build(BuildContext context) => Card(
+  Widget build(BuildContext context) => GlassSurface(
+    margin: const EdgeInsets.only(bottom: 10),
+    borderRadius: GlassTokens.radiusMedium,
     child: ListTile(
       title: Text(label),
       trailing: Text(
@@ -910,6 +1067,8 @@ class _SettingsPage extends StatelessWidget {
     required this.onDarkThemeChanged,
     required this.onExportBackup,
     required this.onRestoreBackup,
+    required this.clockConfig,
+    required this.onClockConfigChanged,
   });
 
   final bool darkThemeEnabled;
@@ -917,6 +1076,8 @@ class _SettingsPage extends StatelessWidget {
   final Future<void> Function(bool enabled) onDarkThemeChanged;
   final Future<void> Function() onExportBackup;
   final Future<void> Function() onRestoreBackup;
+  final WidgetClockConfig clockConfig;
+  final Future<void> Function(WidgetClockConfig config) onClockConfigChanged;
 
   @override
   Widget build(BuildContext context) => _SimplePage(
@@ -985,8 +1146,139 @@ class _SettingsPage extends StatelessWidget {
           if (confirmed == true) await onRestoreBackup();
         },
       ),
+      const Divider(),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+        child: Text(
+          'Widget Settings',
+          style: Theme.of(context).textTheme.titleSmall?.copyWith(
+            color: Theme.of(context).colorScheme.primary,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      ),
+      ListTile(
+        leading: const Icon(Icons.location_city_outlined),
+        title: const Text('Widget city'),
+        subtitle: Text(clockConfig.cityName),
+        onTap: () async {
+          final controller = TextEditingController(text: clockConfig.cityName);
+          final city = await showDialog<String>(
+            context: context,
+            builder: (context) => AlertDialog(
+              title: const Text('Widget City'),
+              content: TextField(
+                controller: controller,
+                decoration: const InputDecoration(
+                  labelText: 'City name',
+                  hintText: 'e.g. Madiun',
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Cancel'),
+                ),
+                FilledButton(
+                  onPressed: () =>
+                      Navigator.pop(context, controller.text.trim()),
+                  child: const Text('Save'),
+                ),
+              ],
+            ),
+          );
+          if (city != null && city.isNotEmpty) {
+            await onClockConfigChanged(clockConfig.copyWith(cityName: city));
+          }
+        },
+      ),
+      ListTile(
+        leading: const Icon(Icons.public_outlined),
+        title: const Text('Widget timezone'),
+        subtitle: Text(clockConfig.timezone),
+        onTap: () async {
+          final selected = await showModalBottomSheet<TimezoneOption>(
+            context: context,
+            isScrollControlled: true,
+            builder: (_) => const GlassModalSheet(child: _TimezonePickerSheet()),
+          );
+          if (selected != null) {
+            await onClockConfigChanged(
+              clockConfig.copyWith(timezone: selected.iana),
+            );
+          }
+        },
+      ),
+      SwitchListTile(
+        secondary: const Icon(Icons.schedule_outlined),
+        title: const Text('24-hour clock'),
+        subtitle: Text(clockConfig.use24Hour ? '24-hour (HH:mm)' : '12-hour (AM/PM)'),
+        value: clockConfig.use24Hour,
+        onChanged: (enabled) =>
+            onClockConfigChanged(clockConfig.copyWith(use24Hour: enabled)),
+      ),
     ],
   );
+}
+
+class _TimezonePickerSheet extends StatefulWidget {
+  const _TimezonePickerSheet();
+
+  @override
+  State<_TimezonePickerSheet> createState() => _TimezonePickerSheetState();
+}
+
+class _TimezonePickerSheetState extends State<_TimezonePickerSheet> {
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final filtered = kTimezoneOptions
+        .where(
+          (tz) =>
+              tz.label.toLowerCase().contains(_query.toLowerCase()) ||
+              tz.iana.toLowerCase().contains(_query.toLowerCase()),
+        )
+        .toList();
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          20,
+          16,
+          20,
+          MediaQuery.of(context).viewInsets.bottom + 16,
+        ),
+        child: SizedBox(
+          height: 420,
+          child: Column(
+            children: [
+              TextField(
+                decoration: const InputDecoration(
+                  prefixIcon: Icon(Icons.search),
+                  hintText: 'Search city or IANA timezone...',
+                ),
+                onChanged: (value) => setState(() => _query = value),
+              ),
+              const SizedBox(height: 12),
+              Expanded(
+                child: ListView.builder(
+                  itemCount: filtered.length,
+                  itemBuilder: (context, index) {
+                    final option = filtered[index];
+                    return ListTile(
+                      title: Text(option.label),
+                      subtitle: Text(option.iana),
+                      onTap: () => Navigator.pop(context, option),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _SimplePage extends StatelessWidget {
@@ -1044,7 +1336,10 @@ class _BottomNav extends StatelessWidget {
         key: const ValueKey('bottom-navigation'),
         borderRadius: BorderRadius.circular(36),
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+          filter: ImageFilter.blur(
+            sigmaX: GlassTokens.blurMedium,
+            sigmaY: GlassTokens.blurMedium,
+          ),
           child: Container(
             height: 68,
             decoration: BoxDecoration(
